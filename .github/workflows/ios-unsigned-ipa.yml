@@ -79,8 +79,11 @@ jobs:
             2>&1 | tee build/xcodebuild.log | grep -E "error:|BUILD" || true
           grep -q "\*\* BUILD SUCCEEDED \*\*" build/xcodebuild.log
 
-      - name: Package ipa
+      - name: Package .ipa (full + no-extensions)
         working-directory: android/src/ios/build
+        env:
+          APP_NAME: "AI"
+          NEW_ID: "com.jiajiaxiang.ai"
         run: |
           set -e
           APP=$(find DerivedData/Build/Products -maxdepth 2 -name "*.app" -path "*-iphoneos/*" | head -1)
@@ -88,9 +91,25 @@ jobs:
           test -n "$APP"
           rm -rf Payload out && mkdir -p Payload out
           cp -R "$APP" Payload/
-          zip -qry out/nanoMuse-lite-full.ipa Payload
-          rm -rf Payload/*.app/PlugIns
-          zip -qry out/nanoMuse-lite-noext.ipa Payload
+          A=$(ls -d Payload/*.app)
+          PB=/usr/libexec/PlistBuddy
+          OLD_ID=$($PB -c "Print :CFBundleIdentifier" "$A/Info.plist")
+          $PB -c "Set :CFBundleIdentifier $NEW_ID" "$A/Info.plist"
+          $PB -c "Set :CFBundleDisplayName $APP_NAME" "$A/Info.plist" || $PB -c "Add :CFBundleDisplayName string $APP_NAME" "$A/Info.plist"
+          $PB -c "Set :CFBundleName $APP_NAME" "$A/Info.plist"
+          for X in "$A"/PlugIns/*.appex; do
+            [ -d "$X" ] || continue
+            XID=$($PB -c "Print :CFBundleIdentifier" "$X/Info.plist")
+            $PB -c "Set :CFBundleIdentifier ${XID/$OLD_ID/$NEW_ID}" "$X/Info.plist"
+          done
+          for S in "$A"/*.lproj/InfoPlist.strings; do
+            plutil -remove CFBundleDisplayName "$S" 2>/dev/null || true
+            plutil -remove CFBundleName "$S" 2>/dev/null || true
+          done
+          $PB -c "Print :CFBundleIdentifier" -c "Print :CFBundleDisplayName" "$A/Info.plist"
+          (zip -qry out/AI-full.ipa Payload)
+          rm -rf "$A"/PlugIns
+          (zip -qry out/AI.ipa Payload)
           ls -lh out
 
       - uses: actions/upload-artifact@v4
