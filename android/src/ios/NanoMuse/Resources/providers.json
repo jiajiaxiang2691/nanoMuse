@@ -5,6 +5,25 @@
   "auth_kinds": ["key", "none", "oauth-chatgpt", "oauth-claude", "oauth-openrouter", "device-kimi"],
   "providers": [
     {
+      "id": "freellmapi",
+      "name": "Free models (FreeLLMAPI)",
+      "name_zh": "免费模型（FreeLLMAPI）",
+      "protocol": "openai",
+      "base_url": "https://employee-develop-listing-darwin.trycloudflare.com/v1",
+      "key_url": "https://employee-develop-listing-darwin.trycloudflare.com/",
+      "key_hint": "粘贴 FreeLLMAPI 的 key",
+      "auth": ["key"],
+      "regions": ["cn", "global"],
+      "capabilities": ["chat", "vision"],
+      "defaults": {
+        "chat": "deepseek-v4-flash",
+        "hands": "auto"
+      },
+      "note": "Your own free endpoint. Paste its key once.",
+      "note_zh": "自己的免费模型中转，key 粘贴一次即可，只存在本机。",
+      "verified": "2026-12"
+    },
+    {
       "id": "bailian",
       "name": "Alibaba Cloud Bailian",
       "name_zh": "阿里云百炼",
