@@ -23,12 +23,16 @@ def rep(rel, old, new, must=True, regex=False, count=1, flags=0, tag=""):
         n_found = len(re.findall(old, s, flags))
         if n_found == 0:
             (FAILS if must else WARNS).append("anchor not found: " + label); return
+        if count == 1 and n_found > 1:
+            WARNS.append(f"anchor hit {n_found}x, patched first only: " + label)
         s2 = re.sub(old, new, s, count=count, flags=flags)
     else:
         if old not in s:
             if new and new in s:
                 DONE.append("already: " + label); return
             (FAILS if must else WARNS).append("anchor not found: " + label); return
+        if count == 1 and s.count(old) > 1:
+            WARNS.append(f"anchor hit {s.count(old)}x, patched first only: " + label)
         s2 = s.replace(old, new, count if count else -1)
     p.write_text(s2, encoding="utf-8"); DONE.append("patched: " + label)
 
@@ -114,8 +118,7 @@ if "1" in PHASES:
     wrap_false(ST, r"NanoMuseLinkRow\([^\n]*\{ NanoMuseComputersView\(\) \}", must=False,
                tag="settings Computers")
     # Avatar / Coding agents rows are multi-line; soft patches (anchor = the notification / title)
-    wrap_false(ST, r"NanoMuse\w*Row\([^\n]*Avatar.*?\.nanoMuseOpenAvatarStudio.*?\n\s*\}",
-               must=False, tag="settings Avatar")
+    # (round 2: the Avatar row is no longer hidden here; phase 3 rebuilds the card with it)
     wrap_false(ST, r'NanoMuseLinkRow\(title: AppLocalized\("Coding agents"\)[^\n]*\{[^\n]*\}',
                must=False, tag="settings Coding agents")
     # 7. chat ••• menu items (trailing-closure Buttons; literal matches)
@@ -171,6 +174,196 @@ if "2b-lite" in PHASES:
     rep("iSH/ISHKernel.m", "ffmpeg_offload_register();", "/* slim: ffmpeg_offload_register(); */",
         tag="ISHKernel ffmpeg register")
     # NOTE: FFmpegOffload.m must also leave Sources, or be stubbed; not yet verified -> see plan §2.6.
+
+# ---------------- phase 3: round 2 (settings slim, no Live Activity, avatar = own photo) ----------------
+# Needs phase 1 applied first in the same run (it never re-hides the Avatar row any more).
+if "3" in PHASES:
+    ST = "NanoMuse/NanoMuseSettings.swift"
+    # 3-S1 body: only the model / agent / app cards stay (appCard, aboutCard dropped)
+    rep(ST, r"\n[ \t]*appCard[ \t]*\n[ \t]*aboutCard[ \t]*\n", "\n", regex=True, tag="settings body: drop appCard/aboutCard")
+    # 3-S2 body: "All settings" (every OpenMinis page) hidden
+    rep(ST, "if let onAllSettings {", "if false, let onAllSettings {", tag="settings body: All settings hidden")
+    # 3-S3 cards 2..5 rebuilt: Soul / Avatar / Memory, then Appearance / Backup & Restore / Version.
+    #      Every other row (System files, Skills, Connectors, Hands, Computers, Coding agents, Environment
+    #      Variables, Permissions, Background & notifications, Storage, Shared Folders, Mount External
+    #      Folders, iCloud Sync, Data controls, Network, Logs, About, Privacy Policy, Feedback) is simply
+    #      not listed any more; their views and files stay in the target untouched.
+    #      Avatar is a push (embedded) because Settings itself is a sheet: posting
+    #      .nanoMuseOpenAvatarStudio from here would ask Home for a second sheet.
+    #      Version shows the installed build only; the tap does nothing (no network check).
+    rep(ST, r"    private var agentCard: some View \{.*?\n\}\n(\s*// MARK: - Links)",
+        lambda m: '''    private var agentCard: some View {
+        NanoMuseCard {
+            NanoMuseLinkRow(title: AppLocalized("Soul")) { SoulSettingsView() }
+            NanoMuseRowDivider()
+            // slim: pushed inside the Settings sheet (the Home presenter cannot stack a second sheet)
+            NanoMuseLinkRow(title: AppLocalized("Avatar")) { NanoMuseAvatarStudioView(embedded: true) }
+            NanoMuseRowDivider()
+            NanoMuseLinkRow(title: AppLocalized("Memory")) { MemoryManagementView() }
+        }
+    }
+
+
+    private var phoneCard: some View {
+        NanoMuseCard {
+            NanoMuseLinkRow(title: AppLocalized("Appearance")) { NanoMuseAppearanceView() }
+            NanoMuseRowDivider()
+            NanoMuseLinkRow(title: AppLocalized("Backup & Restore")) { BackupAndRestoreView() }
+            NanoMuseRowDivider()
+            // slim: the installed version only; tapping it does not go online
+            NanoMuseActionRow(
+                title: AppLocalized("Version"),
+                value: updates.installedLine,
+                titleColor: .primary,
+                chevron: false
+            ) {}
+        }
+    }
+
+}
+
+''' + m.group(1), regex=True, flags=re.S, tag="settings cards rebuilt")
+
+    LA = "Agent/Background/AgentLiveActivityManager.swift"
+    # 3-L1 never request a Live Activity (the Dynamic Island / lock-screen card); end one an older build left
+    rep(LA, "    private func _startActivity(sessions: [LiveSessionSnapshot]) {\n"
+            "        guard ActivityAuthorizationInfo().areActivitiesEnabled else {",
+        "    private func _startActivity(sessions: [LiveSessionSnapshot]) {\n"
+        "        // slim: no Live Activity / Dynamic Island; clear any an older build left on screen\n"
+        "        if true {\n"
+        "            if currentActivity != nil || !Activity<AgentActivityAttributes>.activities.isEmpty { _endActivity() }\n"
+        "            return\n"
+        "        }\n"
+        "        guard ActivityAuthorizationInfo().areActivitiesEnabled else {", tag="LiveActivity start off")
+    # 3-L2 the foreground "pending start" recovery is the other Activity.request site
+    rep(LA, "    private func resumePendingStartIfNeeded() {\n"
+            "        guard let state = pendingStartState as? AgentActivityAttributes.ContentState else { return }",
+        "    private func resumePendingStartIfNeeded() {\n"
+        "        pendingStartState = nil // slim: no Live Activity\n"
+        "        if true { return }\n"
+        "        guard let state = pendingStartState as? AgentActivityAttributes.ContentState else { return }",
+        tag="LiveActivity pending-start off")
+    # (renewActivity's request needs an existing currentActivity, which can no longer exist.)
+
+    AS = "NanoMuse/NanoMuseAvatarStudio.swift"
+    # 3-A1 import
+    rep(AS, "\nimport SwiftUI\n", "\nimport PhotosUI\nimport SwiftUI\n", tag="studio import PhotosUI")
+    # 3-A2 shared helper (studio page + chat use it)
+    rep(AS, "struct NanoMuseAvatarStudioView: View {",
+        '''extension NanoMuseFaceStore {
+    /// slim: a picture of the person's own is the whole face; every mood falls back to it.
+    /// Their own video clip would play over it, so it goes first.
+    func nmUseOwnPhoto(_ image: UIImage) {
+        NanoMuseOwnClip.shared.clear()
+        adopt([.idle: image], description: "我上传的图片", style: "")
+    }
+}
+
+
+struct NanoMuseAvatarStudioView: View {''', tag="studio helper nmUseOwnPhoto")
+    # 3-A3 state
+    rep(AS, "    @State private var confirmReset = false\n",
+        "    @State private var confirmReset = false\n"
+        "    @State private var nmPhotoItem: PhotosPickerItem?\n"
+        "    @State private var nmPhotoError: String?\n", tag="studio photo state")
+    # 3-A4 the photo section, between the current face and the clip section
+    rep(AS, r"currentSection[ \t]*\n(\s*)ownClipSection",
+        lambda m: "currentSection\n" + m.group(1) + "nmPhotoSection\n" + m.group(1) + "ownClipSection",
+        regex=True, tag="studio form: photo section")
+    rep(AS, "    private var currentSection: some View {",
+        '''    private var nmPhotoSection: some View {
+        Section {
+            PhotosPicker(selection: $nmPhotoItem, matching: .images) {
+                Label(faces.hasCustomFace ? "换一张相册里的图片" : "从相册选一张图当形象", systemImage: "photo")
+            }
+            if let err = nmPhotoError {
+                Text(err).font(.footnote).foregroundStyle(.red)
+            }
+        } header: {
+            Text("用自己的图片")
+        } footer: {
+            Text("选好就直接换上，所有状态都用这一张。也可以在聊天里发一张图，说“把形象换成这个”。")
+        }
+        .nmOnChange(of: nmPhotoItem) { item in
+            guard let item else { return }
+            Task { @MainActor in
+                defer { nmPhotoItem = nil }
+                guard let data = try? await item.loadTransferable(type: Data.self),
+                      let image = UIImage(data: data) else {
+                    nmPhotoError = "这张图读不出来，换一张试试。"
+                    return
+                }
+                nmPhotoError = nil
+                faces.nmUseOwnPhoto(image)
+            }
+        }
+    }
+
+
+    private var currentSection: some View {''', tag="studio nmPhotoSection")
+    # 3-A5 the five per-mood clip rows hidden; the single "Choose a clip" button stays
+    wrap_false(AS, r"ForEach\(NanoMuseMood\.allCases, id: \\\.self\) \{ mood in\s*HStack \{\s*Text\(\{\s*switch mood \{"
+                   r".*?own\.clear\(mood: mood\) \}\s*\}\s*\}\s*\}", tag="studio per-mood clip rows hidden")
+    # 3-A6 no image model -> no describe/draw area, no source note, no redraw, no mood thumbnails
+    rep(AS, r"case \.describe:[ \t]*\n(\s*)describeSection",
+        lambda m: "case .describe:\n" + m.group(1) + "if studio.cannotDrawReason == nil { describeSection }",
+        regex=True, tag="studio describe only with image model")
+    rep(AS, r"Section \{\s*Text\(sourceNote\).*?NanoMuseImageModelPicker\(\) \}\s*\}\s*\}",
+        lambda m: "if studio.cannotDrawReason == nil {\n" + m.group(0) + "\n}",
+        regex=True, flags=re.S, tag="studio source note only with image model")
+    rep(AS, r"Button\(AppLocalized\(\"Redraw the moods\"\)\) \{ studio\.redrawMoods\(\) \}\s*\.disabled\(studio\.cannotDrawReason != nil\)",
+        lambda m: "if studio.cannotDrawReason == nil {\n" + m.group(0) + "\n}",
+        regex=True, tag="studio redraw only with image model")
+    rep(AS, r"HStack\(spacing: 10\) \{\s*ForEach\(NanoMuseMood\.allCases, id: \\\.self\) \{ mood in\s*NanoMuseFaceView\(mood: mood, size: 40, showsRing: false\)"
+            r"\s*\.opacity\(faces\.custom\[mood\] == nil \? 0\.4 : 1\)\s*\}\s*\}",
+        lambda m: "if studio.cannotDrawReason == nil {\n" + m.group(0) + "\n}",
+        regex=True, tag="studio mood thumbs only with image model")
+
+    AF = "NanoMuse/NanoMuseAvatarFlow.swift"
+    # 3-C1 chat: a photo sent with "把形象/头像换成这个" becomes the face, in the app, no model call
+    rep(AF, "enum NanoMuseAvatarIntent {",
+        '''/// slim: "把形象换成这个" / "用这张图当头像" sent with a photo.
+enum NanoMuseAvatarPhotoIntent {
+    static func matches(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !t.isEmpty, t.count <= 60 else { return false }
+        if t.hasSuffix("吗") || t.hasSuffix("?") || t.hasSuffix("？") { return false }
+        let nouns = ["形象", "头像", "样子", "外形", "avatar"]
+        let verbs = ["改", "换", "变", "设", "用", "当", "做", "change", "set", "use", "make"]
+        return nouns.contains { t.contains($0) } && verbs.contains { t.contains($0) }
+    }
+}
+
+
+@MainActor
+extension AIChatViewModel {
+    /// slim: the first photo of this send becomes the face; nothing goes to the model.
+    func nmInterceptAvatarPhoto(_ text: String, _ items: [InputAttachment]) -> Bool {
+        guard let photo = items.first(where: { $0.kind == .image }),
+              NanoMuseAvatarPhotoIntent.matches(text) else { return false }
+        guard let data = try? Data(contentsOf: photo.cacheURL), let image = UIImage(data: data) else {
+            nmLocalTurn(user: "[图片] " + text, assistant: "这张图读不出来，换一张再发给我试试。")
+            clearAttachments()
+            return true
+        }
+        NanoMuseFaceStore.shared.nmUseOwnPhoto(image)
+        nmLocalTurn(user: "[图片] " + text, assistant: "换好了，现在我就是这张图的样子。想换回来：设置 → 形象 → 回到内置形象。")
+        clearAttachments()
+        Self.cleanupAttachmentFiles(items)
+        return true
+    }
+}
+
+
+enum NanoMuseAvatarIntent {''', tag="avatar photo intent + interceptor")
+    rep("Agent/Chat/AIChatViewModel.swift",
+        "        if pendingAttachments.isEmpty, nmInterceptSend(text) { return }",
+        "        if nmInterceptAvatarPhoto(text, pendingAttachments) { return } // slim: photo -> avatar\n"
+        "        if pendingAttachments.isEmpty, nmInterceptSend(text) { return }", tag="send hook: photo -> avatar")
+    # 3-C2 text-only "把形象改成X" with no image model: say how to do it with a picture
+    rep(AF, '            vm.nmLocalTurn(user: text, assistant: String(format: AppLocalized("I can\'t draw a new look yet: %@"), reason))',
+        '            vm.nmLocalTurn(user: text, assistant: "现在没有画图模型，没法照文字画新形象。发一张图片给我，并说“把形象换成这个”，我直接换上；也可以去 设置 → 形象 → 从相册选一张图。")',
+        tag="no image model: ask for a picture")
 
 for d in DONE: print("  ok  ", d)
 for w in WARNS: print("  WARN", w)
