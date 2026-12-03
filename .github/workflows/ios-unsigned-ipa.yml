@@ -116,10 +116,6 @@ jobs:
             plutil -remove CFBundleName "$S" 2>/dev/null || true
           done
           $PB -c "Print :CFBundleIdentifier" -c "Print :CFBundleDisplayName" "$A/Info.plist"
-          APP_DIR=$(ls -d Payload/*.app | head -1)
-          xcrun strip -x -S "$APP_DIR/Minis" || echo "strip main failed (non-fatal)"
-          for f in "$APP_DIR"/Frameworks/*.framework; do b="$f/$(basename "$f" .framework)"; [ -f "$b" ] && xcrun strip -x -S "$b" || true; done
-          ls -l "$APP_DIR/Minis"
           (zip -qry out/AI-full.ipa Payload)
           rm -rf "$A"/PlugIns
           (zip -qry out/AI.ipa Payload)
