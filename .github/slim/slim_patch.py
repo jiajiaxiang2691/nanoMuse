@@ -91,8 +91,17 @@ if "1" in PHASES:
     rep(SH, "keyboard.visible || (tab == .chat && voiceMode.isVoiceActive)",
         "true || keyboard.visible || (tab == .chat && voiceMode.isVoiceActive)", tag="bottomBarHidden")
     rep(SH, "tab = .feed", "tab = .chat", must=False, count=0, tag="deadline -> chat")
-    # 5. drawer: Devices row
-    wrap_false(SH, r'fixedRow\(AppLocalized\("Devices"\).*?onDevices\(\) \}', tag="drawer Devices")
+    # 5. drawer: Devices row (multi-line trailing closure; literal match, not regex)
+    rep(SH, '''            fixedRow(AppLocalized("Devices"), symbol: "laptopcomputer.and.iphone", value: devicesLine) {
+                close()
+                onDevices()
+            }''',
+        '''            if false {
+                fixedRow(AppLocalized("Devices"), symbol: "laptopcomputer.and.iphone", value: devicesLine) {
+                    close()
+                    onDevices()
+                }
+            }''', tag="drawer Devices")
     # 6. settings rows
     ST = "NanoMuse/NanoMuseSettings.swift"
     wrap_false(ST, r"NanoMuseLinkRow\(title: NanoMuseCloud\.label[^\n]*\{ NanoMuseCloudView\(\) \}",
@@ -106,10 +115,19 @@ if "1" in PHASES:
                must=False, tag="settings Avatar")
     wrap_false(ST, r'NanoMuseLinkRow\(title: AppLocalized\("Coding agents"\)[^\n]*\{[^\n]*\}',
                must=False, tag="settings Coding agents")
-    # 7. chat ••• menu items (soft; single-line Button assumption)
-    for act in (".terminal", ".coding", ".routines", ".systemFiles"):
-        wrap_false(SH, r"Button\([^\n]*\)\s*\{\s*chatAction\(" + re.escape(act) + r"\)\s*\}",
-                   must=False, tag=f"menu {act}")
+    # 7. chat ••• menu items (trailing-closure Buttons; literal matches)
+    rep(SH, 'Button { chatAction(.terminal) } label: { Label(AppLocalized("Open Terminal"), systemImage: "terminal") }',
+        'if false { Button { chatAction(.terminal) } label: { Label(AppLocalized("Open Terminal"), systemImage: "terminal") } }',
+        must=False, tag="menu terminal")
+    rep(SH, 'Button { showCoding = true } label: { Label(AppLocalized("Coding agents"), systemImage: "chevron.left.forwardslash.chevron.right") }',
+        'if false { Button { showCoding = true } label: { Label(AppLocalized("Coding agents"), systemImage: "chevron.left.forwardslash.chevron.right") } }',
+        must=False, tag="menu coding")
+    rep(SH, 'Button { showRoutines = true } label: { Label(AppLocalized("All routines"), systemImage: "clock") }',
+        'if false { Button { showRoutines = true } label: { Label(AppLocalized("All routines"), systemImage: "clock") } }',
+        must=False, tag="menu routines")
+    rep(SH, 'Button { showSystemFiles = true } label: { Label(AppLocalized("System files"), systemImage: "doc.text") }',
+        'if false { Button { showSystemFiles = true } label: { Label(AppLocalized("System files"), systemImage: "doc.text") } }',
+        must=False, tag="menu systemFiles")
 
 # ---------------- phase 2a: rclone out ----------------
 if "2a" in PHASES:
