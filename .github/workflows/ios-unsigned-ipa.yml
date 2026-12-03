@@ -83,7 +83,7 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM= \
-            -enableCodeCoverage NO CLANG_ENABLE_CODE_COVERAGE=NO SWIFT_ENABLE_CODE_COVERAGE=NO COPY_PHASE_STRIP=YES STRIP_INSTALLED_PRODUCT=YES DEPLOYMENT_POSTPROCESSING=YES STRIP_STYLE=all DEBUG_INFORMATION_FORMAT=dwarf \
+            CLANG_ENABLE_CODE_COVERAGE=NO SWIFT_ENABLE_CODE_COVERAGE=NO COPY_PHASE_STRIP=YES STRIP_INSTALLED_PRODUCT=YES DEPLOYMENT_POSTPROCESSING=YES STRIP_STYLE=all DEBUG_INFORMATION_FORMAT=dwarf \
             -skipPackagePluginValidation -skipMacroValidation \
             2>&1 | tee build/xcodebuild.log | grep -E "error:|BUILD" || true
           grep -q "\*\* BUILD SUCCEEDED \*\*" build/xcodebuild.log
