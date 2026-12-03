@@ -15,7 +15,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
     static var providerRoot: URL {
         let container = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: "group.io.github.nanomuse.app"
-        )!
+        ) ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("AppGroupFallback", isDirectory: true)
         let url = container.appendingPathComponent("MinisFileProvider", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
