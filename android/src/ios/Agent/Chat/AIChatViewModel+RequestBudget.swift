@@ -259,9 +259,14 @@ extension AIChatViewModel {
     /// FileProvider extension. Keep ONLY user-facing subdirs (shared, skills,
     /// memory) here — anything else leaks into "On My iPhone → nanoMuse".
     nonisolated static var minisAppGroupRoot: URL {
-        FileManager.default.containerURL(
+        let fm = FileManager.default
+        let container = fm.containerURL(
             forSecurityApplicationGroupIdentifier: SharedContainerStore.appGroupID
-        )!.appendingPathComponent("MinisFileProvider", isDirectory: true)
+        ) ?? fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("AppGroupFallback", isDirectory: true)
+        let url = container.appendingPathComponent("MinisFileProvider", isDirectory: true)
+        try? fm.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
     }
 
     /// App Group subdirectory for private metadata that must NOT be exposed
