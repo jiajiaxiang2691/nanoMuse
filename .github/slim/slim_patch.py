@@ -365,6 +365,169 @@ enum NanoMuseAvatarIntent {''', tag="avatar photo intent + interceptor")
         '            vm.nmLocalTurn(user: text, assistant: "现在没有画图模型，没法照文字画新形象。发一张图片给我，并说“把形象换成这个”，我直接换上；也可以去 设置 → 形象 → 从相册选一张图。")',
         tag="no image model: ask for a picture")
 
+if "4" in PHASES:
+    # Phase 4: a photo face is a still. Needs phase 3 (nmUseOwnPhoto, the chat intercept, the studio picker).
+    if "3" not in PHASES:
+        FAILS.append("phase 4 needs phase 3 (pass SLIM_PHASES=0,1,3,4)")
+    AS4 = "NanoMuse/NanoMuseAvatarStudio.swift"
+    FC4 = "NanoMuse/NanoMuseFaces.swift"
+    AF4 = "NanoMuse/NanoMuseAvatarFlow.swift"
+    # 4-1 helper: report whether the face really changed; mark a photo face
+    rep(AS4,
+        "    func nmUseOwnPhoto(_ image: UIImage) {\n"
+        "        NanoMuseOwnClip.shared.clear()\n"
+        "        adopt([.idle: image], description: \"我上传的图片\", style: \"\")\n"
+        "    }\n",
+        "    @discardableResult\n"
+        "    func nmUseOwnPhoto(_ image: UIImage) -> Bool {\n"
+        "        NanoMuseOwnClip.shared.clear()\n"
+        "        adopt([.idle: image], description: \"我上传的图片\", style: \"\")\n"
+        "        return hasCustomFace\n"
+        "    }\n"
+        "\n"
+        "    /// slim: the face is the person's own picture (set by nmUseOwnPhoto): shown still, no clip.\n"
+        "    var nmIsOwnPhoto: Bool { hasCustomFace && meta.description == \"我上传的图片\" }\n",
+        tag="p4 nmUseOwnPhoto -> Bool + nmIsOwnPhoto")
+    # 4-2 the face view: a photo face never plays a clip (no bundled dragon mp4, no own/motion clip over it)
+    rep(FC4, r"private var clip: URL\? \{(\s*)if let state = own\.moods\[mood\] \{ return state \}",
+        lambda m: "private var clip: URL? {" + m.group(1) + "if faces.nmIsOwnPhoto { return nil } // slim: photo face stays still"
+                  + m.group(1) + "if let state = own.moods[mood] { return state }",
+        regex=True, tag="p4 FaceView clip: none for a photo face")
+    # 4-3 the face view is rebuilt when the face changes (drops a player/still left from the old face)
+    rep(FC4, "        .accessibilityLabel(Text(AppLocalized(\"Agent face\")))\n",
+        "        .accessibilityLabel(Text(AppLocalized(\"Agent face\")))\n"
+        "        .id(\"nmface-\" + faces.meta.faceId + (faces.hasCustomFace ? \"-c\" : \"-d\")) // slim: new face -> fresh view\n",
+        tag="p4 FaceView identity follows the face")
+    # 4-4 chat: only say "换好了" when the face really changed
+    rep(AF4,
+        "        NanoMuseFaceStore.shared.nmUseOwnPhoto(image)\n"
+        "        nmLocalTurn(user: \"[图片] \" + text, assistant: \"换好了，现在我就是这张图的样子。想换回来：设置 → 形象 → 回到内置形象。\")\n",
+        "        if NanoMuseFaceStore.shared.nmUseOwnPhoto(image) {\n"
+        "            nmLocalTurn(user: \"[图片] \" + text, assistant: \"换好了，现在我就是这张图的样子。想换回来：设置 → 形象 → 回到内置形象。\")\n"
+        "        } else {\n"
+        "            nmLocalTurn(user: \"[图片] \" + text, assistant: \"这张图没能存成形象，换一张再发给我试试。\")\n"
+        "        }\n",
+        tag="p4 chat: report a failed save")
+    # 4-5 studio picker: same
+    rep(AS4,
+        "                nmPhotoError = nil\n"
+        "                faces.nmUseOwnPhoto(image)\n",
+        "                nmPhotoError = faces.nmUseOwnPhoto(image) ? nil : \"这张图没能存成形象，换一张试试。\"\n",
+        tag="p4 studio: report a failed save")
+
+if "5" in PHASES:
+    # Phase 5: the chat's small soul icon (SOUL.md `icon`, drawn by BridgedAssistantHeaderV3 in
+    # CollectionViewMessageListV3.swift) and the big face (NanoMuseFaceStore) show one picture.
+    # Needs phases 3 and 4 (nmUseOwnPhoto -> Bool).
+    if "3" not in PHASES or "4" not in PHASES:
+        FAILS.append("phase 5 needs phases 3 and 4 (pass SLIM_PHASES=0,1,3,4,5)")
+    SS5 = "Agent/Session/SoulStore.swift"
+    AS5 = "NanoMuse/NanoMuseAvatarStudio.swift"
+    FC5 = "NanoMuse/NanoMuseFaces.swift"
+    AF5 = "NanoMuse/NanoMuseAvatarFlow.swift"
+    # 5-1 SoulStore: a full-size copy of every picture made into a soul icon (the icon itself is 96 px)
+    rep(SS5, "enum SoulIconSource {",
+        """/// slim: the soul icon is stored at 96 px; the big face needs the picture it came from.
+/// Every icon is made by SoulIconImage.encode, which leaves the square here, keyed by the icon.
+enum NMSoulIconStash {
+    static let syncedKey = "nm.soulIconSyncedKey"
+
+    static func key(_ uri: String) -> String {
+        var h: UInt64 = 5381
+        for b in uri.utf8 { h = (h &* 33) &+ UInt64(b) }
+        return "\\(uri.count)-\\(h)"
+    }
+
+    private static var dir: URL {
+        (FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory)
+            .appendingPathComponent("nm-soulicon", isDirectory: true)
+    }
+
+    static func stash(_ square: UIImage, uri: String) {
+        let side = min(1024, max(square.size.width, square.size.height) * square.scale)
+        guard side > 0 else { return }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let big = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
+            square.draw(in: CGRect(x: 0, y: 0, width: side, height: side))
+        }
+        guard let png = big.pngData() else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? png.write(to: dir.appendingPathComponent(key(uri) + ".png"), options: .atomic)
+    }
+
+    static func fullImage(for uri: String) -> UIImage? {
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent(key(uri) + ".png")) else { return nil }
+        return UIImage(data: data)
+    }
+}
+
+
+enum SoulIconSource {""", tag="p5 NMSoulIconStash")
+    # 5-2 SoulIconImage.encode keeps the full square beside the icon it returns
+    rep(SS5, r"guard let png = scaled\.pngData\(\) else \{ return \.failure\(\.unreadable\) \}(\s*)return \.success\(prefix \+ png\.base64EncodedString\(\)\)",
+        lambda m: "guard let png = scaled.pngData() else { return .failure(.unreadable) }" + m.group(1)
+                  + "let nmURI = prefix + png.base64EncodedString()" + m.group(1)
+                  + "NMSoulIconStash.stash(square, uri: nmURI) // slim: full picture for the big face" + m.group(1)
+                  + "return .success(nmURI)",
+        regex=True, tag="p5 encode stashes the full square")
+    # 5-3 one picture for both: a photo face also becomes the soul icon; a new soul icon becomes the face
+    rep(AS5,
+        "    @discardableResult\n"
+        "    func nmUseOwnPhoto(_ image: UIImage) -> Bool {\n"
+        "        NanoMuseOwnClip.shared.clear()\n"
+        "        adopt([.idle: image], description: \"我上传的图片\", style: \"\")\n"
+        "        return hasCustomFace\n"
+        "    }\n",
+        "    @discardableResult\n"
+        "    func nmUseOwnPhoto(_ image: UIImage, nmSyncSoul: Bool = true) -> Bool {\n"
+        "        NanoMuseOwnClip.shared.clear()\n"
+        "        adopt([.idle: image], description: \"我上传的图片\", style: \"\")\n"
+        "        if nmSyncSoul, hasCustomFace { Self.nmWriteSoulIcon(from: image) }\n"
+        "        return hasCustomFace\n"
+        "    }\n"
+        "\n"
+        "    /// slim: the same picture as the small icon over the agent's replies (SOUL.md `icon`).\n"
+        "    static func nmWriteSoulIcon(from image: UIImage) {\n"
+        "        guard case .success(let uri) = SoulIconImage.encode(image),\n"
+        "              uri.count <= SoulIconSource.maxStoredChars else { return }\n"
+        "        var file = SoulStore.load() ?? SoulFile(metadata: .default, body: \"\")\n"
+        "        // before save: save posts soulMdChanged at once, and nmSyncFaceFromSoul must see it as ours\n"
+        "        UserDefaults.standard.set(NMSoulIconStash.key(uri), forKey: NMSoulIconStash.syncedKey)\n"
+        "        file.metadata.icon = uri\n"
+        "        try? SoulStore.save(file)\n"
+        "    }\n"
+        "\n"
+        "    /// slim: a soul icon set elsewhere (Settings → 灵魂, or the agent's minis-config set soul.icon)\n"
+        "    /// becomes the face once; afterwards the face is the person's to change.\n"
+        "    static func nmSyncFaceFromSoul() {\n"
+        "        let icon = SoulStore.load()?.metadata.icon ?? \"\"\n"
+        "        guard SoulIconImage.isDataURI(icon) else { return }\n"
+        "        let k = NMSoulIconStash.key(icon)\n"
+        "        guard UserDefaults.standard.string(forKey: NMSoulIconStash.syncedKey) != k else { return }\n"
+        "        guard let image = NMSoulIconStash.fullImage(for: icon) ?? SoulIconImage.decode(icon) else { return }\n"
+        "        UserDefaults.standard.set(k, forKey: NMSoulIconStash.syncedKey)\n"
+        "        _ = shared.nmUseOwnPhoto(image, nmSyncSoul: false)\n"
+        "    }\n",
+        tag="p5 face <-> soul icon")
+    # 5-4 the face view checks the soul icon when it appears and whenever SOUL.md changes
+    rep(FC5,
+        "        .id(\"nmface-\" + faces.meta.faceId + (faces.hasCustomFace ? \"-c\" : \"-d\")) // slim: new face -> fresh view\n",
+        "        .id(\"nmface-\" + faces.meta.faceId + (faces.hasCustomFace ? \"-c\" : \"-d\")) // slim: new face -> fresh view\n"
+        "        .onAppear { NanoMuseFaceStore.nmSyncFaceFromSoul() } // slim: soul icon -> face\n"
+        "        .onReceive(NotificationCenter.default.publisher(for: .soulMdChanged)) { _ in NanoMuseFaceStore.nmSyncFaceFromSoul() }\n",
+        tag="p5 FaceView follows the soul icon")
+    # 5-5 chat trigger: "换成这张图" counts (noun 图 added); questions still don't
+    rep(AF5, 'let nouns = ["形象", "头像", "样子", "外形", "avatar"]',
+        'let nouns = ["形象", "头像", "样子", "外形", "avatar", "图"]', tag="p5 intent: 图 counts")
+    # 5-6 ...but a request for a video/animation about the picture goes to the model as before
+    rep(AF5, 'if t.hasSuffix("吗") || t.hasSuffix("?") || t.hasSuffix("？") { return false }',
+        'if t.hasSuffix("吗") || t.hasSuffix("?") || t.hasSuffix("？") { return false }\n'
+        '        if ["视频", "动图", "动画", "video", "壁纸"].contains(where: { t.contains($0) }) { return false } // slim',
+        tag="p5 intent: video/wallpaper requests are not a face change")
+
 for d in DONE: print("  ok  ", d)
 for w in WARNS: print("  WARN", w)
 for f in FAILS: print("  FAIL", f)
