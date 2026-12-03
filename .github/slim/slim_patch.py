@@ -528,6 +528,72 @@ enum SoulIconSource {""", tag="p5 NMSoulIconStash")
         '        if ["视频", "动图", "动画", "video", "壁纸"].contains(where: { t.contains($0) }) { return false } // slim',
         tag="p5 intent: video/wallpaper requests are not a face change")
 
+# ---------------- phase 6: Liquid Glass on the floating chrome (iOS 26 only) ----------------
+# Layout, colours, sizes and text unchanged. Below iOS 26 every view keeps its original
+# fill and shadow byte-for-byte. Independent of phases 1/3/4/5 (touches only NanoMuseChrome.swift
+# and the ComposerSurface modifier in AIChatView.swift, which no other phase edits).
+if "6" in PHASES:
+    CH6 = "NanoMuse/NanoMuseChrome.swift"
+    AV6 = "Views/Chat/AIChatView.swift"
+    # 6-1 helper: glass on iOS 26, the original background + shadow below
+    rep(CH6, r'\n// MARK: - Wrapping row\n',
+        lambda m: (
+            "\n// MARK: - Liquid Glass (slim)\n\n"
+            "extension View {\n"
+            "    /// slim: Liquid Glass in `shape` on iOS 26; the original fill and shadow below it.\n"
+            "    @ViewBuilder\n"
+            "    func nmGlassOr<S: Shape>(_ fill: Color, in shape: S, shadow: Double, radius: CGFloat, y: CGFloat) -> some View {\n"
+            "        if #available(iOS 26.0, *) {\n"
+            "            self.glassEffect(.regular, in: shape)\n"
+            "        } else {\n"
+            "            self.background(fill, in: shape)\n"
+            "                .shadow(color: .black.opacity(shadow), radius: radius, y: y)\n"
+            "        }\n"
+            "    }\n"
+            "}\n\n"
+            "\n// MARK: - Wrapping row\n"),
+        regex=True, tag="p6 nmGlassOr helper")
+    # 6-2 round corner discs (hamburger, ••• and the settings back disc): glass circle
+    rep(CH6, r'(@Environment\(\\\.colorScheme\) private var scheme\n)(\s*var body: some View \{\s*ZStack\(alignment: \.topTrailing\))',
+        lambda m: (m.group(1) +
+            "\n    /// slim: the disc itself — Liquid Glass on iOS 26, the white disc below it.\n"
+            "    @ViewBuilder private var nmDiscBase: some View {\n"
+            "        if #available(iOS 26.0, *) {\n"
+            "            Circle()\n"
+            "                .fill(Color.clear)\n"
+            "                .glassEffect(.regular.interactive(), in: Circle())\n"
+            "        } else {\n"
+            "            Circle()\n"
+            "                .fill(NanoMuseTones.surface)\n"
+            "                .overlay(Circle().strokeBorder(NanoMuseTones.hairline, lineWidth: scheme == .dark ? 1 : 0))\n"
+            "                .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.14), radius: 3, y: 1)\n"
+            "        }\n"
+            "    }\n" + m.group(2)),
+        regex=True, tag="p6 disc: nmDiscBase property")
+    rep(CH6, r'Circle\(\)\s*\.fill\(NanoMuseTones\.surface\)\s*\.overlay\(Circle\(\)\.strokeBorder\(NanoMuseTones\.hairline, lineWidth: scheme == \.dark \? 1 : 0\)\)\s*\.shadow\(color: \.black\.opacity\(scheme == \.dark \? 0 : 0\.14\), radius: 3, y: 1\)(\s*)\.overlay\(',
+        lambda m: "nmDiscBase" + m.group(1) + ".overlay(",
+        regex=True, tag="p6 disc: body uses nmDiscBase")
+    # 6-3 the name pill under the face: glass tag
+    rep(CH6, r'\.background\(NanoMuseTones\.surface, in: RoundedRectangle\(cornerRadius: 14, style: \.continuous\)\)\s*\.shadow\(color: \.black\.opacity\(0\.14\), radius: 2, y: 1\)',
+        lambda m: ".nmGlassOr(NanoMuseTones.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous), shadow: 0.14, radius: 2, y: 1)",
+        regex=True, tag="p6 name pill: glass")
+    # 6-4 the composer pill: glass capsule (upstream's non-pill branch already does this on iOS 26)
+    rep(AV6, r'if pill \{ // nanoMuse:\s*content // nanoMuse:\s*\.background\(shape\.fill\(NanoMuseTones\.bubble\)\) // nanoMuse:\s*\.clipShape\(shape\) // nanoMuse:\s*\.shadow\(color: Color\.black\.opacity\(0\.08\), radius: 4, x: 0, y: 2\) // nanoMuse: soft shadow matching Android(\s*)\} else if #available\(iOS 26\.0, \*\) \{',
+        lambda m: (
+            "if pill { // nanoMuse:\n"
+            "            if #available(iOS 26.0, *) { // slim: Liquid Glass pill on iOS 26\n"
+            "                content\n"
+            "                    .glassEffect(.regular, in: shape)\n"
+            "                    .clipShape(shape)\n"
+            "            } else {\n"
+            "                content // nanoMuse:\n"
+            "                    .background(shape.fill(NanoMuseTones.bubble)) // nanoMuse:\n"
+            "                    .clipShape(shape) // nanoMuse:\n"
+            "                    .shadow(color: Color.black.opacity(0.08), radius: 4, x: 0, y: 2) // nanoMuse: soft shadow matching Android\n"
+            "            }" + m.group(1) + "} else if #available(iOS 26.0, *) {"),
+        regex=True, tag="p6 composer pill: glass")
+
+
 for d in DONE: print("  ok  ", d)
 for w in WARNS: print("  WARN", w)
 for f in FAILS: print("  FAIL", f)
