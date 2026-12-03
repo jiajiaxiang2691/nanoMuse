@@ -80,8 +80,15 @@ if "1" in PHASES:
     comment_line(SH, "NanoMuseUpdateCheck.shared.checkIfStale()")
     comment_line(SH, "await NanoMuseFeedFlow.ensureRoutine()")
     comment_line(SH, "NanoMuseDeadlineNotifications.shared.start()", must=False)
-    rep("NanoMuse/NanoMuseUpdateCheck.swift", r"(func checkIfStale\([^)]*\)[^{\n]*\{)",
-        r"\1\n        return // slim", regex=True, tag="checkIfStale early return")
+    rep("NanoMuse/NanoMuseUpdateCheck.swift",
+        '''    func checkIfStale() {
+        if let checkedAt, Date().timeIntervalSince(checkedAt) < Self.ttl { return }
+
+        Task { @MainActor [self] in await checkNow() }
+    }''',
+        '''    func checkIfStale() {
+        // slim: update checks disabled
+    }''', tag="checkIfStale disabled")
     comment_line("MinisApp.swift", "Task { @MainActor in NanoMuseHub.shared.autoStart() }")
     # 3. cards
     rep(SH, "if let ask = star.pending {", "if false, let ask = star.pending {", tag="star card")
