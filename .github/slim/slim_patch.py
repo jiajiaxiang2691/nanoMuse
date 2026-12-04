@@ -594,6 +594,209 @@ if "6" in PHASES:
         regex=True, tag="p6 composer pill: glass")
 
 
+# ---------------- phase 7: compaction never hangs (watchdog + 1 retry + local fallback) ----------------
+# Problem: "Compacting conversation... (0 chars)" spins forever. The summary call
+# (generateCompactSummary -> OpenAIProvider.streamMessage) reads only delta.content; a thinking
+# model (DeepSeek V4 streams reasoning_content first) or a wedged relay stream yields nothing the
+# UI counts, and the only limit is the per-session 600 s idle timeout, which reasoning/keep-alive
+# bytes keep resetting. An "empty summary" or other error then splits the input up to depth 3
+# (up to 15 calls). Fix touches ONLY Agent/Chat/AIChatViewModel+Compaction.swift; no layout/colour.
+#   7-1 watchdog in generateCompactSummary: no text in 90 s / 60 s silence after text / 180 s total
+#       -> NMCompactTimeout; status shows "(waiting Ns)" until text arrives; empty deltas ignored.
+#   7-2 timeout and 429 are not split-retried; split depth 3 -> 1 (max 3 calls instead of 15).
+#   7-3 compactBefore: one retry after 3 s (not after a timeout), then a local fallback summary
+#       (previous summary + last ~24k chars verbatim, no model call) so the chat continues.
+#   7-4 the divider says so: "N messages compacted（压缩失败，已保留最近对话）".
+if "7" in PHASES:
+    CP7 = "Agent/Chat/AIChatViewModel+Compaction.swift"
+
+    # 7-0 file-scope helpers (after the file's private logger)
+    rep(CP7, r'(private let logger = AppLogger\(category: "AIChatVM"\)\n)',
+        lambda m: (m.group(1) +
+            "\n/// slim phase 7: the compaction call gave no usable output in time.\n"
+            "struct NMCompactTimeout: LocalizedError {\n"
+            "    let seconds: Int\n"
+            "    var errorDescription: String? { \"模型 \\(seconds) 秒内没有返回摘要\" }\n"
+            "}\n\n"
+            "/// slim phase 7: shared state between the summary stream and its watchdog.\n"
+            "@MainActor final class NMCompactWatch {\n"
+            "    var lastProgress: Date? = nil\n"
+            "    var gotText = false\n"
+            "    var timedOut = false\n"
+            "    var elapsed = 0\n"
+            "}\n"),
+        regex=True, tag="p7 helpers")
+
+    # 7-1 watchdog around the summary stream (whole block from streamMessage to the return)
+    rep(CP7,
+        r'        let stream = try await provider\.streamMessage\(\n'
+        r'            messages: \[LLMMessage\(role: \.user, content: compactUserMessage\)\],\n'
+        r'            systemPrompt: systemPrompt,\n'
+        r'            maxTokens: maxOutputTokens,\n'
+        r'            temperature: nil   // let provider/model use its default\n'
+        r'        \)\n'
+        r'.*?'
+        r'        return responseText\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\n'
+        r'    \}\n',
+        lambda m: (
+            "        // slim phase 7: the stream runs in its own task with a watchdog, so a model that\n"
+            "        // thinks silently or a relay that wedges can no longer hold the chat for 10 minutes.\n"
+            "        let nmWatch = NMCompactWatch()\n"
+            "        let nmConsumer = Task { @MainActor () async throws -> String in\n"
+            "            let stream = try await provider.streamMessage(\n"
+            "                messages: [LLMMessage(role: .user, content: compactUserMessage)],\n"
+            "                systemPrompt: systemPrompt,\n"
+            "                maxTokens: maxOutputTokens,\n"
+            "                temperature: nil   // let provider/model use its default\n"
+            "            )\n"
+            "            var responseText = \"\"\n"
+            "            for try await chunk in stream {\n"
+            "                if Task.isCancelled { break }\n"
+            "                if case .text(let delta) = chunk, !delta.isEmpty {\n"
+            "                    responseText += delta\n"
+            "                    nmWatch.gotText = true\n"
+            "                    nmWatch.lastProgress = Date()\n"
+            "                    statusMsg?.content = \"Compacting conversation... (\\(responseText.count) chars)\"\n"
+            "                }\n"
+            "            }\n"
+            "            return responseText\n"
+            "        }\n"
+            "        let nmWatchdog = Task { @MainActor in\n"
+            "            let start = Date()\n"
+            "            while !Task.isCancelled {\n"
+            "                try? await Task.sleep(nanoseconds: 1_000_000_000)\n"
+            "                if Task.isCancelled { break }\n"
+            "                let now = Date()\n"
+            "                let total = now.timeIntervalSince(start)\n"
+            "                let idle = now.timeIntervalSince(nmWatch.lastProgress ?? start)\n"
+            "                nmWatch.elapsed = Int(total)\n"
+            "                if !nmWatch.gotText {\n"
+            "                    statusMsg?.content = \"Compacting conversation... (waiting \\(Int(total))s)\"\n"
+            "                }\n"
+            "                let noFirstText = !nmWatch.gotText && total >= 90\n"
+            "                let stalled = nmWatch.gotText && idle >= 60\n"
+            "                if noFirstText || stalled || total >= 180 {\n"
+            "                    nmWatch.timedOut = true\n"
+            "                    nmConsumer.cancel()\n"
+            "                    break\n"
+            "                }\n"
+            "            }\n"
+            "        }\n"
+            "        defer { nmWatchdog.cancel() }\n"
+            "        let responseText: String\n"
+            "        do {\n"
+            "            responseText = try await withTaskCancellationHandler {\n"
+            "                try await nmConsumer.value\n"
+            "            } onCancel: {\n"
+            "                nmConsumer.cancel()\n"
+            "            }\n"
+            "        } catch {\n"
+            "            if nmWatch.timedOut { throw NMCompactTimeout(seconds: nmWatch.elapsed) }\n"
+            "            throw error\n"
+            "        }\n"
+            "        try Task.checkCancellation()\n"
+            "        if nmWatch.timedOut { throw NMCompactTimeout(seconds: nmWatch.elapsed) }\n"
+            "\n"
+            "        guard !responseText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {\n"
+            "            throw NSError(domain: \"Compact\", code: -2, userInfo: [NSLocalizedDescriptionKey: \"LLM returned empty summary\"])\n"
+            "        }\n"
+            "\n"
+            "        return responseText.trimmingCharacters(in: .whitespacesAndNewlines)\n"
+            "    }\n"),
+        regex=True, flags=re.S, tag="p7 watchdog stream")
+
+    # 7-2a no split retry after a timeout or a 429 (halving just multiplies the wait / the 429s)
+    rep(CP7,
+        r'(    static func isSegmentRetryableError\(_ error: Error\) -> Bool \{\n'
+        r'        if error is CancellationError \{ return false \}\n)',
+        lambda m: (m.group(1) +
+            "        if error is NMCompactTimeout { return false } // slim phase 7\n"
+            "        if let llm = error as? LLMError, case .rateLimited = llm { return false } // slim phase 7\n"),
+        regex=True, tag="p7 no split on timeout/429")
+    # 7-2b split at most one level (3 calls) instead of three (15 calls)
+    rep(CP7,
+        r'catch let error where Self\.isSegmentRetryableError\(error\) && messages\.count >= 2 && depth < 3 \{',
+        lambda m: "catch let error where Self.isSegmentRetryableError(error) && messages.count >= 2 && depth < 1 { // slim phase 7: was depth < 3",
+        regex=True, tag="p7 split depth 1")
+
+    # 7-3a compactBefore calls the retry+fallback wrapper
+    rep(CP7,
+        r'summary = try await generateCompactSummaryWithSplitting\(\n'
+        r'\s*messages: toCompact,\n'
+        r'\s*statusMsg: statusMsg,\n'
+        r'\s*previousSummary: previousSummaryText\n'
+        r'\s*\)',
+        lambda m: "summary = try await nmCompactSummaryWithFallback( // slim phase 7\n"
+                  "                messages: toCompact,\n"
+                  "                statusMsg: statusMsg,\n"
+                  "                previousSummary: previousSummaryText\n"
+                  "            )",
+        regex=True, tag="p7 compactBefore uses fallback wrapper")
+    # 7-3b the wrapper and the local fallback, before buildConversationTextForSummary
+    rep(CP7,
+        r'(\n    /// Build a text representation of messages for summarization\.\n)',
+        lambda m: (
+            "\n    /// slim phase 7: first line of a summary made without the model.\n"
+            "    static let nmFallbackPrefix = \"[自动压缩失败，已保留最近对话]\"\n"
+            "\n"
+            "    /// slim phase 7: the model summary, one retry after 3 s (not after a timeout), then a\n"
+            "    /// local summary so the conversation always continues. Cancellation still propagates.\n"
+            "    func nmCompactSummaryWithFallback(messages: [AgentMessage], statusMsg: ChatMessage,\n"
+            "                                      previousSummary: String?) async throws -> String {\n"
+            "        var lastError: Error? = nil\n"
+            "        for attempt in 0..<2 {\n"
+            "            do {\n"
+            "                try Task.checkCancellation()\n"
+            "                return try await generateCompactSummaryWithSplitting(\n"
+            "                    messages: messages,\n"
+            "                    statusMsg: statusMsg,\n"
+            "                    previousSummary: previousSummary\n"
+            "                )\n"
+            "            } catch is CancellationError {\n"
+            "                throw CancellationError()\n"
+            "            } catch {\n"
+            "                if Task.isCancelled { throw CancellationError() }\n"
+            "                lastError = error\n"
+            "                logger.error(\"[Compact] slim7 attempt \\(attempt + 1) failed: \\(error)\")\n"
+            "                if error is NMCompactTimeout { break }\n"
+            "                if attempt == 0 {\n"
+            "                    statusMsg.content = \"Compacting conversation... (retrying)\"\n"
+            "                    try await Task.sleep(nanoseconds: 3_000_000_000)\n"
+            "                }\n"
+            "            }\n"
+            "        }\n"
+            "        logger.error(\"[Compact] slim7 using local fallback summary after: \\(String(describing: lastError))\")\n"
+            "        return nmLocalFallbackSummary(messages: messages, previousSummary: previousSummary, reason: lastError)\n"
+            "    }\n"
+            "\n"
+            "    /// slim phase 7: no model call — the previous summary (capped) plus the newest ~24k\n"
+            "    /// characters of the conversation verbatim. Older detail is dropped.\n"
+            "    private func nmLocalFallbackSummary(messages: [AgentMessage], previousSummary: String?,\n"
+            "                                        reason: Error?) -> String {\n"
+            "        let full = buildConversationTextForSummary(messages)\n"
+            "        let keep = 24_000\n"
+            "        let tail = full.count > keep ? \"…\\n\" + String(full.suffix(keep)) : full\n"
+            "        var out = Self.nmFallbackPrefix + \"\\n\"\n"
+            "        out += \"The automatic summary failed (\\(reason?.localizedDescription ?? \"unknown error\")). \"\n"
+            "        out += \"Older details were dropped; below is the earlier summary (if any) and the most recent part of the conversation verbatim.\\n\"\n"
+            "        if let prev = previousSummary, !prev.isEmpty {\n"
+            "            out += \"\\nEarlier summary:\\n\" + String(prev.prefix(8_000)) + \"\\n\"\n"
+            "        }\n"
+            "        out += \"\\nRecent conversation (verbatim, truncated):\\n\" + tail\n"
+            "        return out\n"
+            "    }\n"
+            + m.group(1)),
+        regex=True, tag="p7 fallback wrapper + local summary")
+
+    # 7-4 divider text tells the user the fallback was used (text only, same row)
+    rep(CP7,
+        r'let divider = ChatMessage\(role: \.compactDivider, content: "\\\(compactedUICount\) messages compacted"\)',
+        lambda m: ("let divider = ChatMessage(role: .compactDivider, content: summary.hasPrefix(Self.nmFallbackPrefix) // slim phase 7\n"
+                   "            ? \"\\(compactedUICount) messages compacted（压缩失败，已保留最近对话）\"\n"
+                   "            : \"\\(compactedUICount) messages compacted\")"),
+        regex=True, tag="p7 divider note")
+
+
 for d in DONE: print("  ok  ", d)
 for w in WARNS: print("  WARN", w)
 for f in FAILS: print("  FAIL", f)
